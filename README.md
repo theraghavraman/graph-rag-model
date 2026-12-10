@@ -1,15 +1,15 @@
 # catalog-graph-rag
 
-Graph-based retrieval over a data catalog. It executes structured lineage queries
-exactly by traversing a graph of tables, columns, pipelines, reports and owners.
-A model translates questions such as "which reports depend on this source column?"
-into queries. The benchmark compares this pipeline against BM25 and vector retrieval
-with real language models on the same questions.
+Questions like "which reports depend on this source column?" have exact answers, and
+ordinary RAG is bad at them because the answer is three or four documents away from
+anything the question mentions. This project puts a data catalog (tables, columns,
+pipelines, reports, owners) into a graph. A language model turns the question into a
+small query, and the graph answers it by walking the lineage.
 
-**Status: model comparison measured locally.** All three model-backed systems have now
-been run with Llama 3.2 3B Instruct and Qwen2.5 Coder 1.5B Instruct on both question sets:
-1,080 scored answers, with Nomic Embed Text v1.5 for vector retrieval. The original
-77 tests pass. [Full comparison, failure cases and provenance](results/model-runs/COMPARISON.md).
+I compared it with BM25 and vector retrieval on the same questions, using two small
+local models (Llama 3.2 3B and Qwen2.5 Coder 1.5B): 1,080 scored answers in all. The
+graph pipeline won by a wide margin. The [full comparison](results/model-runs/COMPARISON.md)
+includes the failures.
 
 ## The idea
 
@@ -49,7 +49,7 @@ When it cannot tell what is being asked, it says so and exits with status 1; it 
 
 ## Real-model results
 
-Measured on 16 November 2026, using two local 4-bit chat models and the existing LM Studio server. The supplied prompts, questions and retrieval settings were retained unchanged. These are exact-answer rates; abstentions count as wrong.
+Run on 16 November 2026 with two 4-bit models in LM Studio. These are exact-answer rates, and an abstention counts as wrong.
 
 | Chat model | Set | graph-llm | bm25-llm | vector-llm |
 |---|---|---:|---:|---:|
@@ -60,9 +60,7 @@ Measured on 16 November 2026, using two local 4-bit chat models and the existing
 
 The [full report](results/model-runs/COMPARISON.md) separates lookup, one-hop, multi-hop and negative questions; includes F1, planner accuracy, abstentions, false positives, paired wins and baseline-winning examples; and measures both BM25 and vector answer-name coverage. Raw model requests and responses, per-question predictions, source/data hashes and exact dependency versions are included.
 
-The graph computes the scored answer set after model planning; optional model rephrasing was disabled. These runs compare this graph pipeline with the implemented retrieval-and-reader pipelines. They cover two small local models and a synthetic catalog; a hosted-model replication and independent questions remain future work.
-
-Vector embeddings were computed once with the real model and cached. Reported vector per-question latency excludes this preprocessing, so it is not an end-to-end latency comparison. See the report for the full configuration and limitations.
+In the graph system, the model only plans the query. The answer set comes straight from the graph. These are two small models on a synthetic catalog, so I haven't tried hosted models or questions written by other people yet. Vector embeddings were computed once and cached, so the vector latency numbers leave that step out.
 
 ```sh
 pip install -r requirements-benchmark.txt
@@ -78,10 +76,9 @@ python scripts/summarize_benchmark.py --runs results/new-model-runs
 
 Use a fresh output directory for a new measurement. A matching existing directory resumes saved predictions.
 
-## Earlier retrieval and rule measurements
+## Measurements without a model
 
-The following historical measurements were run on 16 November 2026 without a language model.
-They are retained separately from the real-model runs above.
+These were run before the model comparison, with no language model involved.
 
 ### 1. Keyword retrieval has limited multi-hop answer-name coverage
 
@@ -101,7 +98,7 @@ caused by omitted facts. The answer to "which reports depend on this source
 column" sits three or four documents away from anything the question mentions. Given the
 right query, the graph returns the complete answer set for the same questions, because it
 follows the chain.
-The historical table is BM25 only. Both retrievers are now measured at k=5, 8, 10 and 20 in the full model report.
+This table is BM25 only. The full report has both retrievers at k=5, 8, 10 and 20.
 
 ### 2. Rules do not generalise, which is the case for a model planner
 
@@ -124,11 +121,8 @@ table name still matched). The fix was not derived from the held-out set, but th
 already been run once, so treat 100% as optimistic. Both sets mention entities in fairly
 regular ways; real questions will be harder.
 
-### Model-backed runs
-
-The three systems formerly listed as unmeasured are covered by the real-model results
-above. The original `catalog-graph eval` commands still run a single system and question
-set; `scripts/benchmark_models.py` adds the full matrix, raw traces and resumable progress.
+`catalog-graph eval` runs one system on one question set. `scripts/benchmark_models.py`
+runs the whole matrix, saves the raw traces and can resume where it stopped.
 
 ## What is in the catalog
 
@@ -168,13 +162,13 @@ the occasional typo. It is a held-out set: the rules and the linker were written
 the original wording. Both sets are templated and written by one author, so the second is
 a harder test, not an independent one.
 
-## The baseline will be given the same facts
+## The baselines get the same facts
 
 `data/documents.jsonl` restates the whole catalog as 278 text documents. Pipeline
 documents spell out every column mapping and report documents list every column they
-show; a test checks that no lineage fact is missing. If vector retrieval loses on
-multi-hop questions, it will be because the answer needs several documents chained
-together, not because facts were withheld.
+show; a test checks that no lineage fact is missing. So when retrieval loses on
+multi-hop questions, it's because the answer needs several documents chained together,
+not because a fact was missing.
 
 ## Layout
 
@@ -203,18 +197,16 @@ docs/DESIGN.md    decisions, limits and what comes next
 
 ## Limits
 
-- **Local-model scope.** The headline comparison has been run with two small, quantized
-  local chat models. Hosted models and larger models have not been measured.
+- **Small local models only.** I haven't measured hosted or larger models.
 - **Synthetic catalog.** Models are wired to plausibly related inputs, but it is not a
   real warehouse and results on it will not transfer directly to one.
 - **Templated questions.** Both sets come from templates by one author. Hand-written
   questions from other people are needed before the numbers mean much.
 - **One vector configuration.** Dense retrieval is now measured with Nomic Embed Text
-  v1.5 and the supplied inputs, without task prefixes, reranking or query expansion.
+  v1.5 on the default inputs, without task prefixes, reranking or query expansion.
   This does not represent every vector RAG configuration.
 - **Column-level lineage only.** Row filters and conditional logic are not modelled.
-- **Planner failures remain.** The real-model runs expose invalid plans, abstentions and
-  incorrect valid queries. Prompt improvements should be developed separately and tested
-  on new, unseen questions.
+- **The planner still fails sometimes.** The model runs show invalid plans, abstentions and
+  valid-but-wrong queries. Any prompt fixes need testing on fresh questions.
 
 MIT licence.
