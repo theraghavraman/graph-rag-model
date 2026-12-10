@@ -197,16 +197,16 @@ docs/DESIGN.md    decisions, limits and what comes next
 
 ## Limits
 
-- **Small local models only.** I haven't measured hosted or larger models.
-- **Synthetic catalog.** Models are wired to plausibly related inputs, but it is not a
+- Small local models only. I haven't measured hosted or larger models.
+- Synthetic catalog. Models are wired to plausibly related inputs, but it is not a
   real warehouse and results on it will not transfer directly to one.
-- **Templated questions.** Both sets come from templates by one author. Hand-written
+- Templated questions. Both sets come from templates by one author. Hand-written
   questions from other people are needed before the numbers mean much.
-- **One vector configuration.** Dense retrieval is now measured with Nomic Embed Text
+- One vector configuration. Dense retrieval is now measured with Nomic Embed Text
   v1.5 on the default inputs, without task prefixes, reranking or query expansion.
   This does not represent every vector RAG configuration.
-- **Column-level lineage only.** Row filters and conditional logic are not modelled.
-- **The planner still fails sometimes.** The model runs show invalid plans, abstentions and
+- Column-level lineage only. Row filters and conditional logic are not modelled.
+- The planner still fails sometimes. The model runs show invalid plans, abstentions and
   valid-but-wrong queries. Any prompt fixes need testing on fresh questions.
 
 MIT licence.
