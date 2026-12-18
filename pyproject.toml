@@ -9,6 +9,13 @@ description = "Graph-based retrieval over a data catalog: exact multi-hop lineag
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
+keywords = ["graph-rag", "rag", "data-lineage", "data-catalog", "duckdb", "llm"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = ["duckdb>=1.0", "pydantic>=2.5"]
 
 [project.optional-dependencies]

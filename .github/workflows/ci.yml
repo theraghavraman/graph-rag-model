@@ -35,3 +35,7 @@ jobs:
           catalog-graph --version
           catalog-graph ask "Which reports depend on support.subscriptions.started_on?" --data /tmp/data
           catalog-graph query lineage "Revenue Overview" --direction upstream --target system --paths --db /tmp/data/catalog.duckdb
+      # The saved model runs must still pass their audit (run optimised, so no check can be skipped).
+      - run: |
+          cp -r results/model-runs "$RUNNER_TEMP/runs"
+          python -O scripts/summarize_benchmark.py --data /tmp/data --runs "$RUNNER_TEMP/runs"

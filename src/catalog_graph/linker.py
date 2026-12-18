@@ -55,7 +55,7 @@ class EntityLinker:
                 self.columns_of.setdefault(qname, [])
         for id_, type_, qname, name in rows:
             if type_ == "column":
-                self.columns_of[qname.rsplit(".", 1)[0]].append((_norm(name), (id_, type_, qname)))
+                self.columns_of.setdefault(qname.rsplit(".", 1)[0], []).append((_norm(name), (id_, type_, qname)))
         self.display.sort(key=lambda kv: -len(kv[0]))
         self.systems = {q for q, n in self.by_qname.items() if n[1] == "system"}
 
@@ -89,7 +89,7 @@ class EntityLinker:
                 add(node, "composed", 0.9)
                 mentioned_tables.append(Candidate(node[0], node[1], node[2], "composed", 0.9))
         for table in {t.qualified_name: t for t in mentioned_tables}.values():
-            matches = [(len(cname), node) for cname, node in self.columns_of[table.qualified_name] if f" {cname} " in padded]
+            matches = [(len(cname), node) for cname, node in self.columns_of.get(table.qualified_name, []) if f" {cname} " in padded]
             if matches:
                 longest = max(m[0] for m in matches)      # "total amount" beats "amount"
                 for size, node in matches:

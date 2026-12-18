@@ -1,18 +1,38 @@
 """The only query shapes the system will execute.
 
-A language model never writes SQL or graph queries here. Its job is to fill in this
-small structure; anything that does not validate is rejected before it reaches the
-database. That keeps the answers exact and the attack surface small.
+A language model never writes SQL or graph queries here. Its job is to fill in this small
+structure; anything that does not validate is rejected before it reaches the database.
+That keeps the answers exact and the attack surface small.
 """
 
 from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 EntityType = Literal["system", "table", "column", "pipeline", "report", "owner"]
 MAX_HOPS = 64
+
+# Which kinds of query make sense for which start entity. Used by the store before it runs
+# a query and by the model planner, so a plan that cannot run gets a corrective retry.
+_APPLIES_TO: dict[str, tuple[str, ...]] = {
+    "owner": ("table", "column", "pipeline", "report"),
+    "members": ("system", "table"),
+    "lineage": ("system", "table", "column", "pipeline", "report"),
+}
+
+
+def shape_error(kind: str, entity_type: str) -> Optional[str]:
+    """Why a query of this kind cannot start from an entity of this type, or None if it can."""
+    allowed = _APPLIES_TO.get(kind)
+    if allowed is None or entity_type in allowed:
+        return None
+    if kind == "owner":
+        return f"a {entity_type} has no owner in this catalog"
+    if kind == "members":
+        return f"only a system or a table has members, not a {entity_type}"
+    return "lineage starts from a column, table, pipeline, report or system"
 
 
 class CatalogQuery(BaseModel):
@@ -38,6 +58,14 @@ class CatalogQuery(BaseModel):
     target_type: Optional[EntityType] = Field(default=None, description="Keep only results of this type")
     target_layer: Optional[Literal["raw", "staging", "core", "mart"]] = Field(default=None, description="With target_type table or column: keep only this warehouse layer, e.g. raw for 'original source columns'")
     max_hops: int = Field(default=MAX_HOPS, ge=1, le=MAX_HOPS)
+
+    @field_validator("entity")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("entity must not be blank")
+        return value
 
     @model_validator(mode="after")
     def _shape(self) -> "CatalogQuery":

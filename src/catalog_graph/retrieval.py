@@ -35,7 +35,7 @@ class BM25Retriever:
         self.documents, self.k1, self.b = documents, k1, b
         self.terms = [Counter(tokenize(d["title"] + " " + d["text"])) for d in documents]
         self.lengths = [sum(t.values()) for t in self.terms]
-        self.average = sum(self.lengths) / max(len(self.lengths), 1)
+        self.average = (sum(self.lengths) / len(self.lengths) if self.lengths else 0.0) or 1.0
         df: Counter = Counter()
         for t in self.terms:
             df.update(t.keys())
@@ -59,15 +59,27 @@ class EmbeddingRetriever:
 
     def __init__(self, documents: list[dict], client: LLMClient, cache: str | Path | None = None):
         self.documents, self.client = documents, client
-        cached = None
-        if cache and Path(cache).exists():
-            data = json.loads(Path(cache).read_text())
-            if data.get("model") == client.embed_model and data.get("ids") == [d["id"] for d in documents]:
-                cached = data["vectors"]
-        vectors = cached or client.embed([d["title"] + "\n" + d["text"] for d in documents])
+        ids = [d["id"] for d in documents]
+        cached = self._read_cache(cache, client.embed_model, ids) if cache else None
+        vectors = cached if cached is not None else client.embed([d["title"] + "\n" + d["text"] for d in documents])
         if cache and cached is None:
-            Path(cache).write_text(json.dumps({"model": client.embed_model, "ids": [d["id"] for d in documents], "vectors": vectors}))
+            path = Path(cache)
+            partial = path.with_name(path.name + ".tmp")      # write then rename: an interrupted run leaves no half file
+            partial.write_text(json.dumps({"model": client.embed_model, "ids": ids, "vectors": vectors}))
+            partial.replace(path)
         self.vectors = [self._unit(v) for v in vectors]
+
+    @staticmethod
+    def _read_cache(cache: str | Path, model: str, ids: list[str]) -> list[list[float]] | None:
+        """Cached vectors if the file is readable and matches this model and document list; otherwise None."""
+        try:
+            data = json.loads(Path(cache).read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or data.get("model") != model or data.get("ids") != ids:
+            return None
+        vectors = data.get("vectors")
+        return vectors if isinstance(vectors, list) and len(vectors) == len(ids) else None
 
     @staticmethod
     def _unit(v: list[float]) -> list[float]:

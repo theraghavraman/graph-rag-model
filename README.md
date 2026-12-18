@@ -29,9 +29,9 @@ pip install -e ".[dev]"
 catalog-graph build        # catalog.duckdb, two question sets and the baseline documents, under data/
 catalog-graph ask "Which reports depend on support.subscriptions.started_on?"
 catalog-graph query lineage "Revenue Overview" --direction upstream --target system --paths
-catalog-graph query lineage "Revenue Overview" --direction upstream --target column --layer raw
+catalog-graph query lineage "Revenue Overview" --direction upstream --target column --layer raw --answer
 catalog-graph eval --system graph-rules
-catalog-graph eval --system retrieval-bound
+catalog-graph eval --system retrieval-bound --ks 5 8 10 20
 pytest
 ```
 
@@ -100,6 +100,13 @@ python scripts/summarize_benchmark.py --runs results/new-model-runs
 ```
 
 Use a fresh output directory for a new measurement. A matching existing directory resumes saved predictions.
+
+`summarize_benchmark.py` re-audits a run before it writes the report: scores are recomputed
+from the saved predictions, plans are rechecked against the gold queries, and the traces,
+token totals and embeddings are checked. The data files must be the ones the run used; the
+catalog database is compared by content, because DuckDB files are not byte-for-byte
+reproducible. If the code has changed since the run, the report says so in a provenance
+note; pass `--strict` to refuse instead. CI runs this audit on the saved results.
 
 ## Measurements without a model
 
@@ -216,7 +223,8 @@ src/catalog_graph/
   cli.py
 tests/            hand-checked answers on a tiny graph, properties of the generated one,
                   scripted-model tests, a local OpenAI-compatible server for the client,
-                  and the command line end to end
+                  the command line end to end, and failure handling (dropped connections,
+                  missing files, bad plans)
 results/          every measured run, per question
 docs/DESIGN.md    decisions, limits and what comes next
 CHANGELOG.md      what changed between versions

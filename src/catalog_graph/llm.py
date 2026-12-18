@@ -61,8 +61,11 @@ class LLMClient:
                 last = LLMError(f"{path} returned HTTP {e.code}: {detail}")
                 if e.code not in (408, 429, 500, 502, 503, 504):      # not worth retrying
                     break
-            except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError) as e:      # URLError, timeouts, dropped connections
-                last = LLMError(f"{path} failed: {e}")
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+                # URLError: unreachable; HTTPException/OSError: the server dropped the connection
+                # mid-reply (common while a local server swaps models); ValueError: a body that is
+                # not UTF-8 JSON. All are worth another try.
+                last = LLMError(f"{path} failed: {e or type(e).__name__}")
             if attempt < self.retries:
                 time.sleep(0.5 * (attempt + 1))
         raise last or LLMError(f"{path} failed")
@@ -73,6 +76,8 @@ class LLMClient:
         body = self._post("/chat/completions", {"model": self.model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens})
         try:
             text = body["choices"][0]["message"]["content"] or ""
+            if not isinstance(text, str):
+                raise TypeError("content is not text")
         except (KeyError, IndexError, TypeError):
             raise LLMError(f"unexpected chat response: {str(body)[:200]}")
         used = body.get("usage") or {}
@@ -90,7 +95,7 @@ class LLMClient:
             try:
                 rows = sorted(body["data"], key=lambda r: r.get("index", 0))
                 out.extend(r["embedding"] for r in rows)
-            except (KeyError, TypeError):
+            except (KeyError, TypeError, AttributeError):
                 raise LLMError(f"unexpected embeddings response: {str(body)[:200]}")
         if len(out) != len(texts):
             raise LLMError(f"asked for {len(texts)} embeddings, got {len(out)}")

@@ -167,7 +167,7 @@ pytest -q
 
 The supplied database was rebuilt with the generator's defaults; all three supplied JSONL files reproduced byte for byte and were retained unchanged. The runner binds resumable checkpoints to data, source and configuration hashes. A completed directory is resumed without replacing predictions; use a fresh output directory for a new measurement.
 
-Validation passed for **12 complete cells, 1080 scored answers, 1139 successful live chat requests and 458 real embedding vectors**. Scores were recomputed from predictions; graph plans were rechecked against the gold queries; trace model IDs, usage totals, unique question IDs and input hashes were checked. The original test suite passed: 77 tests.
+Validation passed for **12 complete cells, 1080 scored answers, 1139 successful live chat requests and 458 real embedding vectors**. Scores were recomputed from predictions; graph plans were rechecked against the gold queries; trace model IDs, usage totals, unique question IDs and input hashes were checked.
 
 Files: `manifest.json` contains provenance; each model directory contains standard result JSON, incremental prediction checkpoints and raw request/response traces. `embedding-cache.json` contains actual numeric vectors and `embeddings-trace.jsonl` their request provenance. `comparison.json` contains unrounded overview metrics. The original retrieval-only result files remain in the parent directory as historical measurements.
 
@@ -187,3 +187,7 @@ Files: `manifest.json` contains provenance; each model directory contains standa
 | qwen2.5-coder-1.5b-instruct-mlx | bm25-llm | questions_paraphrased | 0 | 0 | 0 |
 | qwen2.5-coder-1.5b-instruct-mlx | vector-llm | questions | 0 | 0 | 0 |
 | qwen2.5-coder-1.5b-instruct-mlx | vector-llm | questions_paraphrased | 0 | 0 | 0 |
+
+## Provenance note
+
+This report was regenerated after the code changed. These files differ from the versions that produced the saved predictions: `__init__.py`, `answer.py`, `cli.py`, `documents.py`, `evaluate.py`, `linker.py`, `llm.py`, `planner.py`, `query.py`, `retrieval.py`, `store.py`, `systems.py`, `scripts/benchmark_models.py`. The scores are those of the earlier code; run the benchmark into a fresh directory to measure the current code.

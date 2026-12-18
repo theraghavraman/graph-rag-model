@@ -75,6 +75,17 @@ Reader output is mapped onto catalog names before scoring, so "Churn Watchlist" 
 Any OpenAI-compatible endpoint works: Ollama, LM Studio, vLLM or a hosted API. No SDK to
 pin, and it is tested against a local server that speaks the same wire format.
 
+**A plan that cannot run is a plan error.**
+"Members of a pipeline" is valid JSON and a valid `CatalogQuery`, but nothing can answer it.
+The model planner checks the chosen entity's type against the query kind and treats a
+mismatch like any other invalid plan: one corrective retry with the reason, then abstain.
+The same check (`shape_error`) guards the store.
+
+**Provenance pins the catalog by content.**
+A DuckDB file is not byte-for-byte reproducible, so benchmark runs record a digest of the
+sorted nodes and edges instead of the file's hash. The JSONL inputs are still pinned by
+their bytes, because they are generated deterministically and checked in.
+
 ## Limits
 
 - **Synthetic data.** Wiring is guided by subject words (customer_churn reads customer and

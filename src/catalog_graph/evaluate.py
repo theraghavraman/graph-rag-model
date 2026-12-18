@@ -60,7 +60,11 @@ def score_sets(predicted: list[str], gold: list[str]) -> tuple[float, float, flo
 def run(system, questions: list[Question], store: GraphStore | None = None, progress=None) -> list[Row]:
     rows: list[Row] = []
     for i, q in enumerate(questions):
-        pred: Prediction = system.ask(q.question)
+        started = time.perf_counter()
+        try:
+            pred: Prediction = system.ask(q.question)
+        except Exception as e:      # one broken question must not throw away a long run; it scores as an abstention
+            pred = Prediction([], abstained=True, seconds=time.perf_counter() - started, error=f"{type(e).__name__}: {e}")
         precision, recall, f1, exact = (0.0, 0.0, 0.0, False) if pred.abstained else score_sets(pred.answers, q.answers)
         plan_correct = None
         if store is not None and getattr(system, "planner", None) is not None:
@@ -115,12 +119,15 @@ def retrieval_bound(retriever: Retriever, questions: list[Question], ks: tuple[i
     """Answer-name coverage of a retriever, with no model involved.
 
     For each question with a non-empty answer, what share of the gold answer names appear
-    anywhere in the top-k retrieved documents? A reader that only copies names it was shown
-    cannot do better, so this is a useful diagnostic. It is not a strict ceiling: alias
-    normalisation and lucky guesses can lift a reader's measured recall. It is also generous:
-    a name being present does not mean a reader could tell it is an answer.
+    literally anywhere in the top-k retrieved documents? A reader rarely lists a name it was
+    never shown, so this tracks how much a reader can recall. It is a diagnostic, not a
+    strict ceiling: catalog-name normalisation and lucky guesses can let a reader name an
+    answer the documents spell differently. It is also generous: a name being present does
+    not mean a reader could tell it is an answer.
     """
     out: dict = {}
+    if not ks or any(k < 1 for k in ks):
+        raise ValueError("ks must be positive document counts")
     for k in ks:
         per_group: dict[str, list[float]] = {g: [] for g in GROUPS}
         complete: dict[str, list[bool]] = {g: [] for g in GROUPS}

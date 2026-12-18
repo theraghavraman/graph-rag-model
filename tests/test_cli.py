@@ -71,9 +71,13 @@ def test_model_systems_without_a_model_fail_cleanly(tmp_path, capsys, monkeypatc
     assert main(["build", "--out", str(data), "--per-group", "4"]) == 0
     question = json.loads((data / "questions.jsonl").read_text().splitlines()[0])["question"]
     capsys.readouterr()
-    # the graph planner abstains with the reason; the vector baseline stops with a clear error
+    # every model system stops with a clear error that names the setting to fix
     assert main(["ask", question, "--system", "graph-llm", "--data", str(data)]) == 1
-    assert "CATALOG_LLM_MODEL" in capsys.readouterr().out
+    assert "CATALOG_LLM_MODEL" in capsys.readouterr().err
+    assert main(["ask", question, "--system", "vector-llm", "--data", str(data)]) == 1
+    assert "CATALOG_LLM_MODEL" in capsys.readouterr().err
+    # with a chat model but no embedding model, the vector baseline names the missing one
+    monkeypatch.setenv("CATALOG_LLM_MODEL", "some-chat-model")
     assert main(["ask", question, "--system", "vector-llm", "--data", str(data)]) == 1
     assert "CATALOG_EMBED_MODEL" in capsys.readouterr().err
 

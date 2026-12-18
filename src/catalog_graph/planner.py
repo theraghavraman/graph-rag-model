@@ -24,7 +24,7 @@ from pydantic import ValidationError
 
 from .linker import Candidate, EntityLinker
 from .llm import LLMClient, LLMError, extract_json
-from .query import CatalogQuery
+from .query import CatalogQuery, shape_error
 from .store import GraphStore
 
 
@@ -140,8 +140,13 @@ class LLMPlanner:
                 chosen = allowed.get(query.entity.lower())
                 if chosen is None:
                     raise ValueError(f'"entity" must be one of the candidates, copied exactly; got {query.entity!r}')
-                if chosen.type == "system" and query.entity_type is None:
-                    query = query.model_copy(update={"entity_type": "system"})
+                problem_shape = shape_error(query.kind, chosen.type)
+                if problem_shape:      # e.g. "members" of a pipeline: valid JSON, but it cannot run
+                    raise ValueError(f"{problem_shape}; {chosen.qualified_name} is a {chosen.type}")
+                # The candidate list is authoritative for the type: a system is always marked (its
+                # name is also a schema prefix), and a wrong guess at any other type is corrected.
+                if chosen.type == "system" or (query.entity_type is not None and query.entity_type != chosen.type):
+                    query = query.model_copy(update={"entity_type": chosen.type})
                 return Plan(query, "model", candidates, attempt)
             except ValidationError as e:
                 problem = "; ".join(f"{'.'.join(map(str, err['loc'])) or 'query'}: {err['msg']}" for err in e.errors()[:3])

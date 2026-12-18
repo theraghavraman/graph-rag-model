@@ -4,6 +4,9 @@
 Chat calls are never replayed. Embeddings are computed with the real endpoint once,
 then cached verbatim to avoid swapping the chat and embedding models on small hosts.
 No gold query or answer is sent to a model. Resume is bound to inputs and settings.
+
+The catalog database is pinned by its content digest, not its file bytes: a DuckDB file
+is not byte-for-byte reproducible, so a rebuilt but identical catalog can still resume.
 """
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ from catalog_graph.planner import LLMPlanner
 from catalog_graph.questions import read_jsonl
 from catalog_graph.retrieval import BM25Retriever, EmbeddingRetriever, load_documents
 from catalog_graph.store import GraphStore
-from catalog_graph.systems import DocumentSystem, GraphSystem
+from catalog_graph.systems import DocumentSystem, GraphSystem, Prediction
 
 SYSTEMS = ("graph-llm", "bm25-llm", "vector-llm")
 SETS = ("questions", "questions_paraphrased")
@@ -84,16 +87,22 @@ class RecordedClient(LLMClient):
         return [self.vectors[text] for text in texts]
 
 
-class RecordedGraph(GraphSystem):
+class Recorded:
+    """Keeps the full prediction of the last question, which the scored row leaves out."""
+    last_prediction: Prediction | None = None
+
     def ask(self, question):
+        self.last_prediction = None      # never let a failed question reuse the previous prediction
         self.last_prediction = super().ask(question)
         return self.last_prediction
 
 
-class RecordedDocuments(DocumentSystem):
-    def ask(self, question):
-        self.last_prediction = super().ask(question)
-        return self.last_prediction
+class RecordedGraph(Recorded, GraphSystem):
+    pass
+
+
+class RecordedDocuments(Recorded, DocumentSystem):
+    pass
 
 
 def main() -> None:
@@ -104,14 +113,20 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, default=Path("results/model-runs"))
     args = parser.parse_args()
+    database = args.data / "catalog.duckdb"
+    if not database.exists():
+        raise SystemExit(f"No catalog database at {database}; run `catalog-graph build --out {args.data}` first.")
     args.out.mkdir(parents=True, exist_ok=True)
     qs = {name: read_jsonl(args.data / f"{name}.jsonl") for name in SETS}
     docs = load_documents(args.data / "documents.jsonl")
-    files = sorted((args.data / name for name in ("documents.jsonl", "questions.jsonl", "questions_paraphrased.jsonl", "catalog.duckdb")))
+    files = sorted((args.data / name for name in ("documents.jsonl", "questions.jsonl", "questions_paraphrased.jsonl")))
+    with GraphStore(str(database), read_only=True) as store:
+        catalog_digest = store.content_digest()
     sources = sorted((Path(__file__).resolve().parents[1] / "src/catalog_graph").glob("*.py"))
     config = {
         "base_url": args.base_url, "models": args.model, "embed_model": args.embed_model,
         "inputs_sha256": {p.name: digest(p.read_bytes()) for p in files},
+        "catalog_content_sha256": catalog_digest,
         "source_sha256": {p.name: digest(p.read_bytes()) for p in sources},
         "runner_sha256": digest(Path(__file__).read_bytes()),
         "temperature": 0.0, "planner_max_tokens": 200, "reader_max_tokens": 500,
@@ -159,7 +174,7 @@ def main() -> None:
     if len(vectors) != len(texts) or len(lengths) != 1 or 0 in lengths:
         raise SystemExit("Incomplete or inconsistent embedding cache.")
 
-    with GraphStore(str(args.data / "catalog.duckdb"), read_only=True) as store:
+    with GraphStore(str(database), read_only=True) as store:
         for model in args.model:
             model_dir = args.out / re.sub(r"[^A-Za-z0-9._-]", "_", model)
             model_dir.mkdir(parents=True, exist_ok=True)
@@ -183,7 +198,7 @@ def main() -> None:
                         client.question_id = q.id
                         before = client.usage.snapshot()
                         row = evaluate.run(system, [q], store)[0]
-                        pred = system.last_prediction
+                        pred = system.last_prediction or Prediction(row.predicted, abstained=row.abstained, seconds=row.seconds, error=row.error)
                         after = client.usage.snapshot()
                         prediction = asdict(pred)
                         prediction["query"] = pred.query.model_dump() if pred.query is not None else None

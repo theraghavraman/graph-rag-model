@@ -20,23 +20,12 @@ from .query import CatalogQuery
 from .store import AmbiguousEntity, EntityNotFound, GraphStore
 
 
-class MissingCatalog(FileNotFoundError):
-    """The catalog database has not been built yet."""
-
-
-def _open(db: str | Path) -> GraphStore:
-    """Open a built catalog read-only, with a clear message when it is missing."""
-    if not Path(db).exists():
-        raise MissingCatalog(f"no catalog at {db}: run `catalog-graph build` first")
-    return GraphStore(str(db), read_only=True)
-
-
 def _build(args: argparse.Namespace) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     db = out / "catalog.duckdb"
-    if db.exists():
-        db.unlink()
+    for stale in (db, out / "catalog.duckdb.wal"):      # a leftover write-ahead log would be replayed into the new file
+        stale.unlink(missing_ok=True)
     catalog = generate(GeneratorConfig(seed=args.seed))
     with GraphStore(str(db)) as store:
         store.load(catalog)
@@ -75,22 +64,29 @@ def _query(args: argparse.Namespace) -> int:
             query = CatalogQuery.model_validate_json(args.json)
         else:
             fields = dict(kind=args.kind, entity=args.entity, entity_type=args.entity_type)
-            if args.kind == "lineage":
-                fields.update(direction=args.direction, target_type=args.target, target_layer=args.layer)
-                if args.max_hops is not None:
-                    fields["max_hops"] = args.max_hops
+            lineage_only = {"direction": args.direction, "target_type": args.target, "target_layer": args.layer, "max_hops": args.max_hops}
+            given = {k: v for k, v in lineage_only.items() if v is not None}
+            if given and args.kind != "lineage":
+                flags = ", ".join("--" + {"target_type": "target", "target_layer": "layer"}.get(k, k).replace("_", "-") for k in given)
+                print(f"invalid query: {flags} {'applies' if len(given) == 1 else 'apply'} to lineage queries only", file=sys.stderr)
+                return 2
+            fields.update(given)
             query = CatalogQuery(**fields)
     except ValidationError as e:
-        print(f"invalid query: {e.errors()[0]['msg']}", file=sys.stderr)
+        err = e.errors()[0]
+        where = ".".join(map(str, err["loc"]))
+        print(f"invalid query: {where + ': ' if where else ''}{err['msg']}", file=sys.stderr)
         return 2
     try:
-        with _open(args.db) as store:
+        with GraphStore(args.db, read_only=True) as store:
             result = store.execute(query)
     except (EntityNotFound, AmbiguousEntity, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     if args.as_json:
         print(result.model_dump_json(indent=2))
+    elif args.answer:
+        print(answer.render(result, show_paths=len(result.hits)))
     else:
         _print_result(result, args.paths)
     return 0
@@ -99,21 +95,23 @@ def _query(args: argparse.Namespace) -> int:
 SYSTEMS = ("graph-rules", "graph-llm", "bm25-llm", "vector-llm")
 
 
-def _system(name: str, store: GraphStore, data: Path):
+def _system(name: str, store: GraphStore, data: Path, k: int = 8):
     if name == "graph-rules":
         return GraphSystem(store, RulePlanner(store))
     client = LLMClient()
+    if name in ("graph-llm", "bm25-llm", "vector-llm") and not client.model:
+        raise LLMError(f"{name} needs a chat model: set CATALOG_LLM_MODEL (and CATALOG_LLM_BASE_URL if the server is not Ollama)")
     if name == "graph-llm":
         return GraphSystem(store, LLMPlanner(store, client))
     docs = load_documents(data / "documents.jsonl")
     retriever = BM25Retriever(docs) if name == "bm25-llm" else EmbeddingRetriever(docs, client, cache=data / "embeddings.json")
-    return DocumentSystem(store, retriever, client)
+    return DocumentSystem(store, retriever, client, k=k)
 
 
 def _ask(args: argparse.Namespace) -> int:
     data = Path(args.data)
-    with _open(data / "catalog.duckdb") as store:
-        system = _system(args.system, store, data)
+    with GraphStore(str(data / "catalog.duckdb"), read_only=True) as store:
+        system = _system(args.system, store, data, args.k)
         pred = system.ask(args.question)
         if pred.query is not None:
             print("query    " + pred.query.model_dump_json(exclude_defaults=True))
@@ -130,7 +128,7 @@ def _eval(args: argparse.Namespace) -> int:
     data = Path(args.data)
     qs = questions.read_jsonl(args.questions or data / "questions.jsonl")
     label = Path(args.questions).stem if args.questions else "questions"
-    with _open(data / "catalog.duckdb") as store:
+    with GraphStore(str(data / "catalog.duckdb"), read_only=True) as store:
         if args.system == "linking":
             result = evaluate.linking_accuracy(EntityLinker(store), qs, store)
             print(json.dumps(result, indent=2))
@@ -138,12 +136,12 @@ def _eval(args: argparse.Namespace) -> int:
             (Path(args.out) / f"linking__{label}.json").write_text(json.dumps(result, indent=1))
             return 0
         if args.system == "retrieval-bound":
-            result = evaluate.retrieval_bound(BM25Retriever(load_documents(data / "documents.jsonl")), qs)
+            result = evaluate.retrieval_bound(BM25Retriever(load_documents(data / "documents.jsonl")), qs, ks=tuple(args.ks))
             print(json.dumps(result, indent=2))
             Path(args.out).mkdir(parents=True, exist_ok=True)
             (Path(args.out) / f"retrieval-bound-bm25__{label}.json").write_text(json.dumps(result, indent=1))
             return 0
-        system = _system(args.system, store, data)
+        system = _system(args.system, store, data, args.k)
         shown = {"n": 0}
 
         def progress(done: int, total: int) -> None:
@@ -165,7 +163,7 @@ def _eval(args: argparse.Namespace) -> int:
 
 
 def _stats(args: argparse.Namespace) -> int:
-    with _open(args.db) as store:
+    with GraphStore(args.db, read_only=True) as store:
         for k, v in store.counts().items():
             print(f"{v:>6}  {k}")
     return 0
@@ -188,13 +186,14 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("entity", nargs="?")
     q.add_argument("--db", default="data/catalog.duckdb")
     q.add_argument("--json", help="the whole query as JSON, as the planner would produce it")
-    q.add_argument("--direction", choices=["upstream", "downstream"], default="downstream")
-    q.add_argument("--target", choices=["system", "table", "column", "pipeline", "report", "owner"])
-    q.add_argument("--layer", choices=["raw", "staging", "core", "mart"], help="with --target table or column: keep only this warehouse layer")
+    q.add_argument("--direction", choices=["upstream", "downstream"], help="lineage only (default: downstream)")
+    q.add_argument("--target", choices=["system", "table", "column", "pipeline", "report", "owner"], help="lineage only: keep results of this type")
+    q.add_argument("--layer", choices=["raw", "staging", "core", "mart"], help="lineage only, with --target table or column: keep this warehouse layer")
     q.add_argument("--entity-type", choices=["system", "table", "column", "pipeline", "report", "owner"])
-    q.add_argument("--max-hops", type=int)
+    q.add_argument("--max-hops", type=int, help="lineage only: processing steps to follow (1 = direct)")
     q.add_argument("--paths", action="store_true", help="show the evidence path for every result")
-    q.add_argument("--as-json", action="store_true")
+    q.add_argument("--as-json", action="store_true", help="print the full result as JSON")
+    q.add_argument("--answer", action="store_true", help="print the plain-language answer with evidence")
     q.set_defaults(func=_query)
 
     s = sub.add_parser("stats", help="node and edge counts")
@@ -206,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--system", choices=SYSTEMS, default="graph-rules")
     a.add_argument("--data", default="data")
     a.add_argument("--phrase", action="store_true", help="let the model word the answer (graph systems)")
+    a.add_argument("--k", type=int, default=8, help="documents the reader sees (document systems)")
     a.set_defaults(func=_ask)
 
     e = sub.add_parser("eval", help="score a system on a question set")
@@ -213,17 +213,21 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--questions", help="question file (default: data/questions.jsonl)")
     e.add_argument("--data", default="data")
     e.add_argument("--out", default="results")
+    e.add_argument("--k", type=int, default=8, help="documents the reader sees (document systems)")
+    e.add_argument("--ks", type=int, nargs="+", default=[5, 10, 20], help="retrieval-bound: document counts to measure")
     e.set_defaults(func=_eval)
 
     args = parser.parse_args(argv)
     if args.command == "query" and not args.json and not (args.kind and args.entity):
         parser.error("query needs KIND and ENTITY, or --json")
+    if getattr(args, "k", 1) < 1:
+        parser.error("--k must be at least 1")
     try:
         return args.func(args)
-    except MissingCatalog as e:
-        print(f"error: {e}", file=sys.stderr)
+    except FileNotFoundError as e:      # no database or question file yet
+        print(f"error: {e.strerror}: {e.filename}" if e.filename else f"error: {e}", file=sys.stderr)
         return 1
-    except LLMError as e:          # e.g. no model configured, or the endpoint is down
+    except LLMError as e:               # no model configured, or the server cannot be reached
         print(f"error: {e}", file=sys.stderr)
         return 1
 

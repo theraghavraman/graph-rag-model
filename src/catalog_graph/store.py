@@ -7,13 +7,15 @@ show how it was reached, not only what was reached.
 
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import Path
 from typing import Iterable, Optional
 
 import duckdb
 
 from .model import Catalog, node_id
-from .query import CatalogQuery, Hit, QueryResult
+from .query import CatalogQuery, Hit, QueryResult, shape_error
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS nodes (
@@ -63,6 +65,8 @@ class AmbiguousEntity(LookupError):
 
 class GraphStore:
     def __init__(self, path: str = ":memory:", read_only: bool = False):
+        if read_only and path != ":memory:" and not Path(path).exists():
+            raise FileNotFoundError(f"no catalog database at {path}; run `catalog-graph build` first")
         self.con = duckdb.connect(path, read_only=read_only)
         if not read_only:
             self.con.execute(SCHEMA)
@@ -87,13 +91,33 @@ class GraphStore:
             if replace:
                 self.con.execute("DELETE FROM edges")
                 self.con.execute("DELETE FROM nodes")
-            self.con.executemany("INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?)",
-                                 [(n.id, n.type, n.qualified_name, n.name, n.description, json.dumps(n.attrs, sort_keys=True)) for n in catalog.nodes])
-            self.con.executemany("INSERT INTO edges VALUES (?, ?, ?, ?)", [(e.src, e.dst, e.type, e.via) for e in catalog.edges])
+            # Column-wise bulk insert: one statement per table instead of one per row (seconds -> milliseconds).
+            nodes = catalog.nodes
+            self.con.execute(
+                "INSERT INTO nodes SELECT unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[])::JSON",
+                [[n.id for n in nodes], [n.type for n in nodes], [n.qualified_name for n in nodes], [n.name for n in nodes],
+                 [n.description for n in nodes], [json.dumps(n.attrs, sort_keys=True) for n in nodes]])
+            edges = catalog.edges
+            self.con.execute(
+                "INSERT INTO edges SELECT unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[])",
+                [[e.src for e in edges], [e.dst for e in edges], [e.type for e in edges], [e.via for e in edges]])
             self.con.execute("COMMIT")
         except Exception:
             self.con.execute("ROLLBACK")
             raise
+
+    def content_digest(self) -> str:
+        """SHA-256 of the graph's content (nodes and edges, sorted).
+
+        A DuckDB file is not byte-for-byte reproducible across builds or DuckDB versions, so
+        provenance records this instead: two databases with the same digest hold the same catalog.
+        """
+        digest = hashlib.sha256()
+        for row in self.con.execute("SELECT id, type, qualified_name, name, description, CAST(attrs AS VARCHAR) FROM nodes ORDER BY id").fetchall():
+            digest.update(json.dumps(["node", *row], ensure_ascii=False).encode())
+        for row in self.con.execute("SELECT src, dst, type, via FROM edges ORDER BY src, dst, type").fetchall():
+            digest.update(json.dumps(["edge", *row], ensure_ascii=False).encode())
+        return digest.hexdigest()
 
     def counts(self) -> dict[str, int]:
         out = dict(self.con.execute("SELECT type, count(*) FROM nodes GROUP BY type ORDER BY type").fetchall())
@@ -147,23 +171,22 @@ class GraphStore:
     # ---- queries -----------------------------------------------------------------------------
     def execute(self, query: CatalogQuery) -> QueryResult:
         start_id, start_type = self.resolve(query.entity, query.entity_type)
+        problem = shape_error(query.kind, start_type)
+        if problem:
+            raise ValueError(problem)
         if query.kind == "owner":
             return self._owner(query, start_id, start_type)
         if query.kind == "members":
-            if start_type not in ("system", "table"):
-                raise ValueError(f"only a system or a table has members, not a {start_type}")
             return QueryResult(query=query, start=[start_id], hits=self._hits({c: (1, [start_id, c]) for c in self._children(start_id)}))
         return self._lineage(query, start_id, start_type)
 
     def _owner(self, query: CatalogQuery, start_id: str, start_type: str) -> QueryResult:
         target = start_id
         if start_type == "column":      # a column is owned through its table
-            parents = self._parents([start_id], "CONTAINS")
-            if not parents:
+            tables = self._parents([start_id], "CONTAINS")
+            if not tables:
                 raise ValueError(f"column {query.entity!r} belongs to no table, so it has no owner")
-            target = parents[0][0]
-        elif start_type in ("system", "owner"):
-            raise ValueError(f"a {start_type} has no owner in this catalog")
+            target = tables[0][0]
         owners = self._parents([target], "OWNS")
         path = [start_id] if target == start_id else [start_id, target]
         return QueryResult(query=query, start=[start_id], hits=self._hits({o: (1, path + [o]) for o, _ in owners}))
@@ -182,7 +205,7 @@ class GraphStore:
         elif start_type == "pipeline":   # the step the pipeline itself performs counts as hop 1
             starts = [r[0] for r in self.con.execute(f"SELECT DISTINCT {there} FROM edges WHERE type = 'FLOWS' AND via = ? ORDER BY 1", [start_id]).fetchall()]
             offset, prefix = 1, [start_id]
-        else:
+        else:      # unreachable after shape_error, kept as a guard
             raise ValueError("lineage starts from a column, table, pipeline, report or system")
         budget = query.max_hops - offset
         hops = dict(self.con.execute(REACH.format(here=here, there=there), [starts, max(budget, 0)]).fetchall()) if budget >= 0 else {}

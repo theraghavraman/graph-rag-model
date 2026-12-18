@@ -32,6 +32,16 @@ def lines(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def check(condition, what):
+    """An audit check that also runs under `python -O`, which would skip a plain assert."""
+    if not condition:
+        raise SystemExit(f"Audit failed: {what}")
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def rate(n, total):
     return f"{n}/{total} ({100 * n / total:.1f}%)"
 
@@ -40,15 +50,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=Path, default=Path("results/model-runs"))
     parser.add_argument("--data", type=Path, default=Path("data"))
+    parser.add_argument("--strict", action="store_true", help="fail if the source code changed since the run, not only warn")
     args = parser.parse_args()
     manifest = load(args.runs / "manifest.json")
-    assert "finished_at_utc" in manifest, "Matrix has not finished"
+    check("finished_at_utc" in manifest, "the matrix has not finished")
     config = manifest["config"]
+    root = Path(__file__).resolve().parents[1]
+    # Data inputs must match exactly: they define the questions and the documents.
     for name, expected in config["inputs_sha256"].items():
-        assert hashlib.sha256((args.data / name).read_bytes()).hexdigest() == expected, name
-    for name, expected in config["source_sha256"].items():
-        assert hashlib.sha256((Path("src/catalog_graph") / name).read_bytes()).hexdigest() == expected, name
-    assert hashlib.sha256(Path("scripts/benchmark_models.py").read_bytes()).hexdigest() == config["runner_sha256"]
+        if name == "catalog.duckdb":
+            continue      # older runs hashed the file bytes, which DuckDB does not reproduce; checked by content below
+        check(sha256(args.data / name) == expected, f"{args.data / name} is not the file this run used")
+    database = args.data / "catalog.duckdb"
+    check(database.exists(), f"no catalog database at {database}; run `catalog-graph build --out {args.data}` first")
+    with GraphStore(str(database), read_only=True) as store:
+        content = store.content_digest()
+    if "catalog_content_sha256" in config:
+        check(content == config["catalog_content_sha256"], "the catalog database holds a different catalog from the one this run used")
+    # Code may have changed since the run. Report it, and refuse only under --strict.
+    drift = sorted(name for name, expected in config["source_sha256"].items()
+                   if not (root / "src/catalog_graph" / name).exists() or sha256(root / "src/catalog_graph" / name) != expected)
+    if sha256(root / "scripts/benchmark_models.py") != config["runner_sha256"]:
+        drift.append("scripts/benchmark_models.py")
+    if drift:
+        message = f"{len(drift)} source file(s) changed since this run: {', '.join(drift)}"
+        check(not args.strict, message + " (--strict)")
+        print(f"Note: {message}. The scores below are those of the code that produced the run.", flush=True)
     qs = {label: read_jsonl(args.data / f"{label}.jsonl") for label in SETS}
     runs = {}
     total_calls = 0
@@ -62,39 +89,39 @@ def main():
                     checkpoint = lines(model_dir / f"{stem}.checkpoint.jsonl")
                     trace = lines(model_dir / f"{stem}.trace.jsonl")
                     rows = result["rows"]
-                    assert len(rows) == len(qs[label]) == len(checkpoint)
-                    assert len({r["id"] for r in rows}) == len(rows)
+                    check(len(rows) == len(qs[label]) == len(checkpoint), 'len(rows) == len(qs[label]) == len(checkpoint)')
+                    check(len({r["id"] for r in rows}) == len(rows), 'len({r["id"] for r in rows}) == len(rows)')
                     for row, q, saved in zip(rows, qs[label], checkpoint):
-                        assert (row["id"], row["group"], row["question"], row["gold"]) == (q.id, q.group, q.question, q.answers)
-                        assert row == saved["row"]
+                        check((row["id"], row["group"], row["question"], row["gold"]) == (q.id, q.group, q.question, q.answers), '(row["id"], row["group"], row["question"], row["gold"]) == (q.id, q.group, q.question, q.answers)')
+                        check(row == saved["row"], 'row == saved["row"]')
                         pred = saved["prediction"]
-                        assert pred["answers"] == row["predicted"] and pred["abstained"] == row["abstained"]
+                        check(pred["answers"] == row["predicted"] and pred["abstained"] == row["abstained"], 'pred["answers"] == row["predicted"] and pred["abstained"] == row["abstained"]')
                         expected = (0., 0., 0., False) if row["abstained"] else evaluate.score_sets(row["predicted"], q.answers)
-                        assert tuple(row[key] for key in ("precision", "recall", "f1", "exact")) == expected
+                        check(tuple(row[key] for key in ("precision", "recall", "f1", "exact")) == expected, 'tuple(row[key] for key in ("precision", "recall", "f1", "exact")) == expected')
                         if system == "graph-llm":
                             correct = pred["query"] is not None and same_query(CatalogQuery(**pred["query"]), CatalogQuery(**q.gold_query), store)
-                            assert row["plan_correct"] == correct
-                    assert evaluate.summarise([evaluate.Row(**row) for row in rows]) == result["summary"]
+                            check(row["plan_correct"] == correct, 'row["plan_correct"] == correct')
+                    check(evaluate.summarise([evaluate.Row(**row) for row in rows]) == result["summary"], 'evaluate.summarise([evaluate.Row(**row) for row in rows]) == result["summary"]')
                     successful = [event for event in trace if "response" in event]
-                    assert len(successful) == result["meta"]["model_calls"]
+                    check(len(successful) == result["meta"]["model_calls"], 'len(successful) == result["meta"]["model_calls"]')
                     for event in successful:
-                        assert event["path"] == "/chat/completions"
-                        assert event["request"]["model"] == model == event["response"]["model"]
-                        assert event["response"]["id"].startswith("chatcmpl-")
-                        assert event["request"]["temperature"] == 0
-                    assert {event["question_id"] for event in trace} == {q.id for q in qs[label]}
+                        check(event["path"] == "/chat/completions", 'event["path"] == "/chat/completions"')
+                        check(event["request"]["model"] == model == event["response"]["model"], 'event["request"]["model"] == model == event["response"]["model"]')
+                        check(event["response"]["id"].startswith("chatcmpl-"), 'event["response"]["id"].startswith("chatcmpl-")')
+                        check(event["request"]["temperature"] == 0, 'event["request"]["temperature"] == 0')
+                    check({event["question_id"] for event in trace} == {q.id for q in qs[label]}, '{event["question_id"] for event in trace} == {q.id for q in qs[label]}')
                     total_calls += len(successful)
                     for key in ("prompt_tokens", "completion_tokens"):
-                        assert sum(event["response"]["usage"][key] for event in successful) == result["meta"][key]
+                        check(sum(event["response"]["usage"][key] for event in successful) == result["meta"][key], 'sum(event["response"]["usage"][key] for event in successful) == result["meta"][key]')
                     runs[(model, system, label)] = {**result, "trace": trace, "checkpoint": checkpoint}
     embeddings = load(args.runs / "embedding-cache.json")
     vector_values = list(embeddings["vectors"].values())
-    assert len({len(v) for v in vector_values}) == 1
-    assert all(any(v) and all(math.isfinite(x) for x in v) for v in vector_values)
+    check(len({len(v) for v in vector_values}) == 1, 'len({len(v) for v in vector_values}) == 1')
+    check(all(any(v) and all(math.isfinite(x) for x in v) for v in vector_values), 'all(any(v) and all(math.isfinite(x) for x in v) for v in vector_values)')
     embedding_trace = lines(args.runs / "embeddings-trace.jsonl")
-    assert sum(len(t["request"]["input"]) for t in embedding_trace) == len(vector_values)
-    assert {text for t in embedding_trace for text in t["request"]["input"]} == set(embeddings["vectors"])
-    assert all(t["request"]["model"] == config["embed_model"] and "response" in t for t in embedding_trace)
+    check(sum(len(t["request"]["input"]) for t in embedding_trace) == len(vector_values), 'sum(len(t["request"]["input"]) for t in embedding_trace) == len(vector_values)')
+    check({text for t in embedding_trace for text in t["request"]["input"]} == set(embeddings["vectors"]), '{text for t in embedding_trace for text in t["request"]["input"]} == set(embeddings["vectors"])')
+    check(all(t["request"]["model"] == config["embed_model"] and "response" in t for t in embedding_trace), 'all(t["request"]["model"] == config["embed_model"] and "response" in t for t in embedding_trace)')
 
     finished = datetime.fromisoformat(manifest["finished_at_utc"]).astimezone(ZoneInfo("Asia/Kolkata"))
     finished_date = f"{finished.day} {finished.strftime('%B %Y')}"
@@ -247,8 +274,7 @@ def main():
             "The supplied database was rebuilt with the generator's defaults; all three supplied JSONL files reproduced byte for byte and were retained unchanged. "
             "The runner binds resumable checkpoints to data, source and configuration hashes. A completed directory is resumed without replacing predictions; use a fresh output directory for a new measurement.", "",
             f"Validation passed for **{len(runs)} complete cells, {sum(len(run['rows']) for run in runs.values())} scored answers, {total_calls} successful live chat requests and {len(vector_values)} real embedding vectors**. "
-            "Scores were recomputed from predictions; graph plans were rechecked against the gold queries; trace model IDs, usage totals, unique question IDs and input hashes were checked. "
-            "The original test suite passed: 77 tests.", "",
+            "Scores were recomputed from predictions; graph plans were rechecked against the gold queries; trace model IDs, usage totals, unique question IDs and input hashes were checked.", "",
             "Files: `manifest.json` contains provenance; each model directory contains standard result JSON, incremental prediction checkpoints and raw request/response traces. "
             "`embedding-cache.json` contains actual numeric vectors and `embeddings-trace.jsonl` their request provenance. `comparison.json` contains unrounded overview metrics. "
             "The original retrieval-only result files remain in the parent directory as historical measurements.", ""]
@@ -273,6 +299,10 @@ def main():
     for item in failures:
         invalid = str(item['malformed_reader_json'] + item['invalid_reader_answer_list']) if item['system'] != 'graph-llm' else '—'
         out += [f"| {item['model']} | {item['system']} | {item['set']} | {item['finish_reasons'].get('length', 0)} | {item['request_errors']} | {invalid} |"]
+    if drift:
+        out += ["", "## Provenance note", "",
+                f"This report was regenerated after the code changed. These files differ from the versions that produced the saved predictions: {', '.join(f'`{d}`' for d in drift)}. "
+                "The scores are those of the earlier code; run the benchmark into a fresh directory to measure the current code."]
     (args.runs / "COMPARISON.md").write_text("\n".join(out) + "\n")
     (args.runs / "comparison.json").write_text(json.dumps({"overview": overview, "response_checks": failures}, indent=2) + "\n")
     print(f"Validated {len(runs)} runs; wrote {args.runs / 'COMPARISON.md'}")

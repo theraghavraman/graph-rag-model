@@ -65,7 +65,10 @@ class DocumentSystem:
 
     def ask(self, question: str) -> Prediction:
         started = time.perf_counter()
-        docs = self.retriever.search(question, k=self.k)
+        try:      # an embedding retriever calls the model too, so retrieval can fail like reading can
+            docs = self.retriever.search(question, k=self.k)
+        except LLMError as e:
+            return Prediction([], abstained=True, seconds=time.perf_counter() - started, error=f"retrieval failed: {e}")
         context = "\n\n".join(f"[{i + 1}] {d['text'][:self.max_chars]}" for i, d in enumerate(docs))
         titles = [d["title"] for d in docs]
         try:
