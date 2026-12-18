@@ -9,15 +9,26 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import answer, documents, evaluate, paraphrases, questions
+from . import __version__, answer, documents, evaluate, paraphrases, questions
 from .linker import EntityLinker
-from .llm import LLMClient
+from .llm import LLMClient, LLMError
 from .planner import LLMPlanner, RulePlanner
 from .retrieval import BM25Retriever, EmbeddingRetriever, load_documents
 from .systems import DocumentSystem, GraphSystem
 from .generator import GeneratorConfig, generate
 from .query import CatalogQuery
 from .store import AmbiguousEntity, EntityNotFound, GraphStore
+
+
+class MissingCatalog(FileNotFoundError):
+    """The catalog database has not been built yet."""
+
+
+def _open(db: str | Path) -> GraphStore:
+    """Open a built catalog read-only, with a clear message when it is missing."""
+    if not Path(db).exists():
+        raise MissingCatalog(f"no catalog at {db}: run `catalog-graph build` first")
+    return GraphStore(str(db), read_only=True)
 
 
 def _build(args: argparse.Namespace) -> int:
@@ -65,15 +76,15 @@ def _query(args: argparse.Namespace) -> int:
         else:
             fields = dict(kind=args.kind, entity=args.entity, entity_type=args.entity_type)
             if args.kind == "lineage":
-                fields.update(direction=args.direction, target_type=args.target)
-                if args.max_hops:
+                fields.update(direction=args.direction, target_type=args.target, target_layer=args.layer)
+                if args.max_hops is not None:
                     fields["max_hops"] = args.max_hops
             query = CatalogQuery(**fields)
     except ValidationError as e:
         print(f"invalid query: {e.errors()[0]['msg']}", file=sys.stderr)
         return 2
     try:
-        with GraphStore(args.db, read_only=True) as store:
+        with _open(args.db) as store:
             result = store.execute(query)
     except (EntityNotFound, AmbiguousEntity, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -101,7 +112,7 @@ def _system(name: str, store: GraphStore, data: Path):
 
 def _ask(args: argparse.Namespace) -> int:
     data = Path(args.data)
-    with GraphStore(str(data / "catalog.duckdb"), read_only=True) as store:
+    with _open(data / "catalog.duckdb") as store:
         system = _system(args.system, store, data)
         pred = system.ask(args.question)
         if pred.query is not None:
@@ -119,7 +130,7 @@ def _eval(args: argparse.Namespace) -> int:
     data = Path(args.data)
     qs = questions.read_jsonl(args.questions or data / "questions.jsonl")
     label = Path(args.questions).stem if args.questions else "questions"
-    with GraphStore(str(data / "catalog.duckdb"), read_only=True) as store:
+    with _open(data / "catalog.duckdb") as store:
         if args.system == "linking":
             result = evaluate.linking_accuracy(EntityLinker(store), qs, store)
             print(json.dumps(result, indent=2))
@@ -154,7 +165,7 @@ def _eval(args: argparse.Namespace) -> int:
 
 
 def _stats(args: argparse.Namespace) -> int:
-    with GraphStore(args.db, read_only=True) as store:
+    with _open(args.db) as store:
         for k, v in store.counts().items():
             print(f"{v:>6}  {k}")
     return 0
@@ -162,6 +173,7 @@ def _stats(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="catalog-graph", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     b = sub.add_parser("build", help="generate the synthetic catalog, the question set and the baseline documents")
@@ -178,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--json", help="the whole query as JSON, as the planner would produce it")
     q.add_argument("--direction", choices=["upstream", "downstream"], default="downstream")
     q.add_argument("--target", choices=["system", "table", "column", "pipeline", "report", "owner"])
+    q.add_argument("--layer", choices=["raw", "staging", "core", "mart"], help="with --target table or column: keep only this warehouse layer")
     q.add_argument("--entity-type", choices=["system", "table", "column", "pipeline", "report", "owner"])
     q.add_argument("--max-hops", type=int)
     q.add_argument("--paths", action="store_true", help="show the evidence path for every result")
@@ -205,7 +218,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "query" and not args.json and not (args.kind and args.entity):
         parser.error("query needs KIND and ENTITY, or --json")
-    return args.func(args)
+    try:
+        return args.func(args)
+    except MissingCatalog as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except LLMError as e:          # e.g. no model configured, or the endpoint is down
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

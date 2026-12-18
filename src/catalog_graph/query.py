@@ -1,7 +1,7 @@
 """The only query shapes the system will execute.
 
-A language model never writes SQL or graph queries here. Its job (week 2) is to fill in
-this small structure; anything that does not validate is rejected before it reaches the
+A language model never writes SQL or graph queries here. Its job is to fill in this
+small structure; anything that does not validate is rejected before it reaches the
 database. That keeps the answers exact and the attack surface small.
 """
 

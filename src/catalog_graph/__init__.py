@@ -5,4 +5,4 @@ from .query import CatalogQuery, QueryResult
 from .store import GraphStore
 
 __all__ = ["Catalog", "Edge", "Node", "CatalogQuery", "QueryResult", "GraphStore"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

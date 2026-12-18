@@ -10,6 +10,7 @@ Standard library only. Configure with environment variables:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -60,7 +61,7 @@ class LLMClient:
                 last = LLMError(f"{path} returned HTTP {e.code}: {detail}")
                 if e.code not in (408, 429, 500, 502, 503, 504):      # not worth retrying
                     break
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError) as e:      # URLError, timeouts, dropped connections
                 last = LLMError(f"{path} failed: {e}")
             if attempt < self.retries:
                 time.sleep(0.5 * (attempt + 1))

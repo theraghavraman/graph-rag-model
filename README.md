@@ -29,6 +29,7 @@ pip install -e ".[dev]"
 catalog-graph build        # catalog.duckdb, two question sets and the baseline documents, under data/
 catalog-graph ask "Which reports depend on support.subscriptions.started_on?"
 catalog-graph query lineage "Revenue Overview" --direction upstream --target system --paths
+catalog-graph query lineage "Revenue Overview" --direction upstream --target column --layer raw
 catalog-graph eval --system graph-rules
 catalog-graph eval --system retrieval-bound
 pytest
@@ -46,6 +47,30 @@ Evidence:
 ```
 
 When it cannot tell what is being asked, it says so and exits with status 1; it does not guess.
+Every command that reads the catalog tells you to run `catalog-graph build` first if it
+has not been built yet. `catalog-graph --version` prints the installed version.
+
+## Using a language model
+
+`graph-rules` needs no model. The other systems talk to any OpenAI-compatible endpoint
+(Ollama, LM Studio, vLLM or a hosted API), configured with environment variables:
+
+| Variable | Default | Used by |
+|---|---|---|
+| `CATALOG_LLM_BASE_URL` | `http://localhost:11434/v1` (Ollama) | all model calls |
+| `CATALOG_LLM_API_KEY` | `not-needed` | hosted APIs only |
+| `CATALOG_LLM_MODEL` | none | `graph-llm`, `bm25-llm`, `vector-llm`, `ask --phrase` |
+| `CATALOG_EMBED_MODEL` | none | `vector-llm` |
+
+```sh
+export CATALOG_LLM_BASE_URL=http://localhost:1234/v1      # LM Studio
+export CATALOG_LLM_MODEL=llama-3.2-3b-instruct
+catalog-graph ask "Who needs a heads-up before erp.customers.email changes?" --system graph-llm --phrase
+catalog-graph eval --system graph-llm --questions data/questions_paraphrased.jsonl
+```
+
+If no model is set or the endpoint is down, `ask` and `eval` stop with a one-line error
+naming what is missing; the graph planner abstains rather than guessing.
 
 ## Real-model results
 
@@ -190,9 +215,11 @@ src/catalog_graph/
   evaluate.py     metrics, answer-name coverage, linking accuracy, result files
   cli.py
 tests/            hand-checked answers on a tiny graph, properties of the generated one,
-                  scripted-model tests, and a local OpenAI-compatible server for the client
+                  scripted-model tests, a local OpenAI-compatible server for the client,
+                  and the command line end to end
 results/          every measured run, per question
 docs/DESIGN.md    decisions, limits and what comes next
+CHANGELOG.md      what changed between versions
 ```
 
 ## Limits

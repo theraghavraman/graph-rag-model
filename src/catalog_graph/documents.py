@@ -1,4 +1,4 @@
-"""The same catalog as plain text documents, for the vector-retrieval baseline (week 2).
+"""The same catalog as plain text documents, for the BM25 and vector-retrieval baselines.
 
 Fairness matters here: every fact the graph holds is also written into these documents.
 Pipeline documents spell out each column mapping, and report documents list every

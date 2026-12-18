@@ -99,6 +99,8 @@ def linking_accuracy(linker, questions: list[Question], store: GraphStore) -> di
     out: dict = {}
     for group in (*GROUPS, "overall"):
         sub = [q for q in questions if group == "overall" or q.group == group]
+        if not sub:
+            continue
         top1 = in_list = 0
         for q in sub:
             gold = store.resolve(q.gold_query["entity"], q.gold_query.get("entity_type"))[0]
@@ -110,12 +112,13 @@ def linking_accuracy(linker, questions: list[Question], store: GraphStore) -> di
 
 
 def retrieval_bound(retriever: Retriever, questions: list[Question], ks: tuple[int, ...] = (5, 10, 20)) -> dict:
-    """An upper limit for ANY reader on top of this retriever, with no model involved.
+    """Answer-name coverage of a retriever, with no model involved.
 
     For each question with a non-empty answer, what share of the gold answer names appear
-    anywhere in the top-k retrieved documents? A reader cannot list a name it was never
-    shown, so its recall cannot exceed this. It is generous: a name being present does not
-    mean a reader could tell it is an answer.
+    anywhere in the top-k retrieved documents? A reader that only copies names it was shown
+    cannot do better, so this is a useful diagnostic. It is not a strict ceiling: alias
+    normalisation and lucky guesses can lift a reader's measured recall. It is also generous:
+    a name being present does not mean a reader could tell it is an answer.
     """
     out: dict = {}
     for k in ks:

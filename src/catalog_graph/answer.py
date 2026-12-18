@@ -12,7 +12,7 @@ from .llm import LLMClient, LLMError
 from .planner import Plan
 from .query import QueryResult
 
-PLURAL = {"report": "reports", "table": "tables", "column": "columns", "pipeline": "pipelines", "system": "source systems", "owner": "owners", None: "downstream objects"}
+PLURAL = {"report": "reports", "table": "tables", "column": "columns", "pipeline": "pipelines", "system": "source systems", "owner": "owners", None: "objects"}
 
 
 def describe(query) -> str:

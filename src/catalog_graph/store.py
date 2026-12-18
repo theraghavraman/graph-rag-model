@@ -158,7 +158,10 @@ class GraphStore:
     def _owner(self, query: CatalogQuery, start_id: str, start_type: str) -> QueryResult:
         target = start_id
         if start_type == "column":      # a column is owned through its table
-            target = self._parents([start_id], "CONTAINS")[0][0]
+            parents = self._parents([start_id], "CONTAINS")
+            if not parents:
+                raise ValueError(f"column {query.entity!r} belongs to no table, so it has no owner")
+            target = parents[0][0]
         elif start_type in ("system", "owner"):
             raise ValueError(f"a {start_type} has no owner in this catalog")
         owners = self._parents([target], "OWNS")

@@ -38,3 +38,49 @@ def test_ask_and_eval(tmp_path, capsys):
     assert main(["eval", "--system", "retrieval-bound", "--data", str(data), "--out", str(results)]) == 0
     assert main(["eval", "--system", "linking", "--data", str(data), "--out", str(results), "--questions", str(data / "questions_paraphrased.jsonl")]) == 0
     assert (results / "linking__questions_paraphrased.json").exists()
+
+
+def test_query_options_and_friendly_errors(tmp_path, capsys):
+    out = tmp_path / "data"
+    assert main(["build", "--out", str(out), "--per-group", "4"]) == 0
+    db = str(out / "catalog.duckdb")
+    capsys.readouterr()
+
+    # --layer narrows a lineage query to one warehouse layer
+    assert main(["query", "lineage", "Revenue Overview", "--db", db, "--direction", "upstream", "--target", "column", "--layer", "raw", "--as-json"]) == 0
+    hits = json.loads(capsys.readouterr().out)["hits"]
+    assert hits and all(h["qualified_name"].split(".")[0] not in ("stg", "core", "mart") for h in hits)
+    assert main(["query", "lineage", "Revenue Overview", "--db", db, "--layer", "raw"]) == 2     # a layer needs a table or column target
+    assert "target_layer" in capsys.readouterr().err
+
+    # --max-hops 0 is rejected, not silently ignored
+    assert main(["query", "lineage", "Revenue Overview", "--db", db, "--max-hops", "0"]) == 2
+
+    # a missing catalog explains what to do instead of raising
+    missing = tmp_path / "nowhere"
+    assert main(["stats", "--db", str(missing / "catalog.duckdb")]) == 1
+    assert "catalog-graph build" in capsys.readouterr().err
+    assert main(["ask", "Who owns crm.customers?", "--data", str(missing)]) == 1
+    assert main(["query", "owner", "x", "--db", str(missing / "catalog.duckdb")]) == 1
+
+
+def test_model_systems_without_a_model_fail_cleanly(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("CATALOG_LLM_MODEL", raising=False)
+    monkeypatch.delenv("CATALOG_EMBED_MODEL", raising=False)
+    data = tmp_path / "data"
+    assert main(["build", "--out", str(data), "--per-group", "4"]) == 0
+    question = json.loads((data / "questions.jsonl").read_text().splitlines()[0])["question"]
+    capsys.readouterr()
+    # the graph planner abstains with the reason; the vector baseline stops with a clear error
+    assert main(["ask", question, "--system", "graph-llm", "--data", str(data)]) == 1
+    assert "CATALOG_LLM_MODEL" in capsys.readouterr().out
+    assert main(["ask", question, "--system", "vector-llm", "--data", str(data)]) == 1
+    assert "CATALOG_EMBED_MODEL" in capsys.readouterr().err
+
+
+def test_version(capsys):
+    import pytest
+    from catalog_graph import __version__
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert stop.value.code == 0 and __version__ in capsys.readouterr().out

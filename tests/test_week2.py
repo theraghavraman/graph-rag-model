@@ -342,3 +342,41 @@ def test_linker_on_held_out_wording_is_measured_not_assumed(generated):
     catalog, store = generated
     accuracy = evaluate.linking_accuracy(EntityLinker(store), build_paraphrased(catalog, store), store)
     assert 0.7 < accuracy["overall"]["top1"] <= 1.0
+
+
+# ---- small robustness checks -------------------------------------------------------------------
+
+def test_answer_wording_follows_the_direction(tiny):
+    from catalog_graph import answer
+    up = tiny.lineage("rpt_exec", direction="upstream")
+    assert "objects upstream of rpt_exec" in answer.render(up)
+    assert "downstream" not in answer.render(up).splitlines()[0]
+
+
+def test_linking_accuracy_skips_groups_with_no_questions(tiny):
+    from catalog_graph.questions import Question
+    q = Question("l1", "lookup", "Who owns the core.dim_customer table?", dict(kind="owner", entity="core.dim_customer"), ["Omar Haddad"], "owner")
+    result = evaluate.linking_accuracy(EntityLinker(tiny), [q], tiny)
+    assert set(result) == {"lookup", "overall"} and result["overall"]["top1"] == 1.0
+
+
+def test_client_reports_a_dropped_connection_as_an_llm_error():
+    """A server that accepts and then closes the connection must not leak a raw socket error."""
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def drop():
+        for _ in range(3):
+            conn, _ = listener.accept()
+            conn.close()
+
+    thread = threading.Thread(target=drop, daemon=True)
+    thread.start()
+    client = LLMClient(base_url=f"http://127.0.0.1:{listener.getsockname()[1]}/v1", model="m", retries=2, timeout=5)
+    with pytest.raises(LLMError):
+        client.chat([{"role": "user", "content": "hi"}])
+    thread.join(timeout=5)
+    listener.close()
