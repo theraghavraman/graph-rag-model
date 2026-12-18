@@ -128,15 +128,17 @@ class GraphStore:
     def resolve(self, entity: str, entity_type: Optional[str] = None) -> tuple[str, str]:
         """Return (node id, node type) for an exact id, qualified name or display name. Case-insensitive.
 
+        An id in its exact case wins over the same id in another case, which wins over a qualified name.
+
         This is exact matching only. Fuzzy and embedding-based linking belong to the planner.
         """
         text = entity.strip()
         rows = self.con.execute(
-            """SELECT id, type, CASE WHEN id = ? THEN 0 WHEN lower(qualified_name) = lower(?) THEN 1 ELSE 2 END AS rank
+            """SELECT id, type, CASE WHEN id = ? THEN 0 WHEN lower(id) = lower(?) THEN 1 WHEN lower(qualified_name) = lower(?) THEN 2 ELSE 3 END AS rank
                FROM nodes
-               WHERE (id = ? OR lower(qualified_name) = lower(?) OR lower(name) = lower(?)) AND (? IS NULL OR type = ?)
+               WHERE (lower(id) = lower(?) OR lower(qualified_name) = lower(?) OR lower(name) = lower(?)) AND (? IS NULL OR type = ?)
                ORDER BY rank, id""",
-            [text, text, text, text, text, entity_type, entity_type],
+            [text, text, text, text, text, text, entity_type, entity_type],
         ).fetchall()
         if not rows:
             raise EntityNotFound(f"no {entity_type or 'catalog entity'} named {entity!r}")
