@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from catalog_graph import CatalogQuery, GraphStore
+from catalog_graph import Catalog, CatalogQuery, GraphStore, Node
 from catalog_graph.store import AmbiguousEntity, EntityNotFound
 
 
@@ -96,6 +96,9 @@ def test_owner_and_members(tiny):
 def test_entity_resolution(tiny):
     assert tiny.resolve("CRM.Customers.EMAIL") == ("column:crm.customers.email", "column")
     assert tiny.resolve("column:crm.customers.email")[1] == "column"
+    # The canonical id, the same id in another case, and the qualified name all name one node.
+    for text in ("column:crm.customers.email", "COLUMN:CRM.CUSTOMERS.EMAIL", "CRM.Customers.EMAIL"):
+        assert tiny.resolve(text) == ("column:crm.customers.email", "column"), text
     with pytest.raises(EntityNotFound):
         tiny.resolve("crm.customers.nope")
     with pytest.raises(AmbiguousEntity) as err:      # "email" is the display name of three columns
@@ -104,6 +107,37 @@ def test_entity_resolution(tiny):
     with pytest.raises(AmbiguousEntity):             # the table and several columns are all called "customers"
         tiny.resolve("customers")
     assert tiny.resolve("customers", "column") == ("column:mart.kpi.customers", "column")
+
+
+def test_full_ids_resolve_in_any_case_and_respect_the_type_filter(tiny):
+    assert tiny.resolve("COLUMN:CRM.CUSTOMERS.EMAIL", "column") == ("column:crm.customers.email", "column")
+    assert tiny.resolve("Table:CRM.Customers") == ("table:crm.customers", "table")
+    with pytest.raises(EntityNotFound):
+        tiny.resolve("COLUMN:CRM.CUSTOMERS.EMAIL", "table")
+
+
+def test_exact_case_id_wins_and_case_only_twins_are_ambiguous():
+    c = Catalog()
+    c.add(Node("column", "crm.customers.email", "email"))
+    c.add(Node("column", "CRM.customers.email", "email"))
+    with GraphStore() as store:
+        store.load(c)
+        assert store.resolve("column:crm.customers.email")[0] == "column:crm.customers.email"
+        assert store.resolve("column:CRM.customers.email")[0] == "column:CRM.customers.email"
+        with pytest.raises(AmbiguousEntity) as err:
+            store.resolve("COLUMN:CRM.CUSTOMERS.EMAIL")
+        assert sorted(err.value.candidates) == ["column:CRM.customers.email", "column:crm.customers.email"]
+
+
+def test_lineage_by_mixed_case_id_matches_the_canonical_id(tiny):
+    for direction, start in (("downstream", "column:crm.customers.email"), ("upstream", "report:rpt_exec")):
+        for target in ("column", "report", "pipeline", None):
+            canonical = tiny.lineage(start, direction=direction, target_type=target)
+            mixed = tiny.lineage(start.upper(), direction=direction, target_type=target)
+            assert mixed.start == canonical.start
+            assert [(h.id, h.hops, h.path) for h in mixed.hits] == [(h.id, h.hops, h.path) for h in canonical.hits]
+    assert tiny.lineage("COLUMN:CRM.CUSTOMERS.EMAIL", target_type="report").hits[0].path == [
+        "crm.customers.email", "stg.customers.email", "core.dim_customer.email", "rpt_churn"]
 
 
 def test_only_validated_query_shapes_are_accepted():
